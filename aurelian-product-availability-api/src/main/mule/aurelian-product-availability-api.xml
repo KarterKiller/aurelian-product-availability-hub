@@ -1,0 +1,293 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<mule xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+<configuration-properties
+    file="local.properties"/>
+
+    <http:listener-config name="HTTP_Listener_config">
+        <http:listener-connection host="localhost" port="8081"/>
+    </http:listener-config>
+
+    <http:request-config name="Dolibarr_HTTP_Request_config">
+        <http:request-connection protocol="HTTP" host="localhost" port="8080"/>
+    </http:request-config>
+    
+    <flow name="aurelian-product-availability-apiFlow">
+
+        <http:listener config-ref="HTTP_Listener_config"
+                       path="/product-availability"
+                       doc:name="Product Availability Listener"/>
+
+        <set-variable variableName="buyerCode"
+                      value="#[upper(attributes.queryParams.buyerCode default '')]"/>
+
+        <choice doc:name="Check Buyer">
+            <when expression="#[vars.buyerCode == 'BUYER-GENEVA']">
+
+                <http:request config-ref="Dolibarr_HTTP_Request_config"
+                              method="GET"
+                              path="/api/index.php/products"
+                              doc:name="Get Products From Dolibarr">
+                    <http:headers><![CDATA[#[{
+                        "DOLAPIKEY": "${dolibarr.api.key}",
+                        "Accept": "application/json"
+                    }]]]></http:headers>
+                </http:request>
+
+                <ee:transform doc:name="Transform Dolibarr Products">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    buyerCode: vars.buyerCode,
+    buyerName: "Geneva Luxury Boutique",
+    currencyCode: "CHF",
+    lastSyncDate: now() as String {format: "dd/MM/yyyy HH:mm:ss"},
+    products: payload map ((product) -> do {
+        var stock = (product.stock_reel default 0) as Number
+        var status =
+            if (stock > 5) "AVAILABLE"
+            else if (stock > 0) "LOW_STOCK"
+            else "OUT_OF_STOCK"
+        ---
+        {
+            sku: product.ref,
+            productName: product.label,
+            globalStock: stock,
+            reservedQuantity: 0,
+            availableQuantity: stock,
+            maximumOrderQuantity: 3,
+            unitPrice: (product.price default 0) as Number,
+            description: product.description,
+            warehouse: "Geneva",
+            status: status,
+            estimatedDeliveryDays: 2,
+            restockDate: null
+        }
+    })
+}
+]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+
+            </when>
+
+            <otherwise>
+                <ee:transform doc:name="Unknown Buyer Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    status: "ERROR",
+    errorCode: "UNKNOWN_BUYER",
+    message: "The buyer code is missing or unknown.",
+    receivedBuyerCode: vars.buyerCode
+}
+]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </otherwise>
+        </choice>
+    </flow>
+
+    <flow name="aurelian-stock-reservation-apiFlow">
+
+        <http:listener config-ref="HTTP_Listener_config"
+                       path="/stock-reservations"
+                       doc:name="Stock Reservation Listener"/>
+
+        <ee:transform doc:name="Prepare Order Payload">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+
+var sku = upper((payload.sku default "") as String)
+var quantity = (payload.requestedQuantity default 0) as Number
+var today = now() as String {format: "yyyy-MM-dd"}
+
+var productMap = {
+    "AUR-001": { id: 1, price: 8900 },
+    "AUR-002": { id: 2, price: 12500 },
+    "AUR-003": { id: 3, price: 16000 },
+    "AUR-004": { id: 4, price: 22500 },
+    "AUR-005": { id: 5, price: 28900 }
+}
+
+var selectedProduct = productMap[sku]
+
+---
+{
+    socid: 1,
+    date: today,
+    "type": 0,
+    lines: [
+        {
+            fk_product: selectedProduct.id,
+            qty: quantity,
+            subprice: selectedProduct.price,
+            tva_tx: 0
+        }
+    ]
+}
+]]></ee:set-payload>
+            </ee:message>
+
+            <ee:variables>
+                <ee:set-variable variableName="buyerCode"><![CDATA[%dw 2.0
+output application/java
+---
+upper((payload.buyerCode default "") as String)
+]]></ee:set-variable>
+
+                <ee:set-variable variableName="sku"><![CDATA[%dw 2.0
+output application/java
+---
+upper((payload.sku default "") as String)
+]]></ee:set-variable>
+
+                <ee:set-variable variableName="requestedQuantity"><![CDATA[%dw 2.0
+output application/java
+---
+(payload.requestedQuantity default 0) as Number
+]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+
+        <choice doc:name="Validate Request">
+            <when expression="#[isEmpty(vars.buyerCode) or isEmpty(vars.sku) or vars.requestedQuantity &lt;= 0]">
+                <ee:transform doc:name="Invalid Request Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    status: "REJECTED",
+    reason: "INVALID_REQUEST",
+    message: "buyerCode, sku and a positive requestedQuantity are required."
+}
+]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </when>
+
+            <when expression="#[vars.buyerCode != 'BUYER-GENEVA']">
+                <ee:transform doc:name="Unknown Buyer Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    status: "REJECTED",
+    reason: "UNKNOWN_BUYER",
+    message: "The buyer code is unknown.",
+    buyerCode: vars.buyerCode
+}
+]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </when>
+
+           <when expression="#[not (['AUR-001', 'AUR-002', 'AUR-003', 'AUR-004', 'AUR-005'] contains vars.sku)]">
+                <ee:transform doc:name="Unknown Product Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    status: "REJECTED",
+    reason: "UNKNOWN_PRODUCT",
+    message: "The product SKU is unknown.",
+    sku: vars.sku
+}
+]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </when>
+
+            <otherwise>
+
+                <http:request config-ref="Dolibarr_HTTP_Request_config"
+                              method="POST"
+                              path="/api/index.php/orders"
+                              doc:name="Create Dolibarr Order">
+                    <http:headers><![CDATA[#[{
+                        "DOLAPIKEY": "${dolibarr.api.key}",
+                        "Content-Type": "application/json",
+                        "Accept": "application/json"
+                    }]]]></http:headers>
+                </http:request>
+
+                <set-variable variableName="dolibarrOrderId" value="#[payload as String]"/>
+
+                <ee:transform doc:name="Prepare Stock Movement">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+
+var productMap = {
+    "AUR-001": 1,
+    "AUR-002": 2,
+    "AUR-003": 3,
+    "AUR-004": 4,
+    "AUR-005": 5
+}
+
+---
+{
+    "product_id": productMap[vars.sku],
+    "warehouse_id": 1,
+    "qty": vars.requestedQuantity * -1,
+    "movementcode": "ERP-ORDER-" ++ vars.dolibarrOrderId,
+    "movementlabel": "Salesforce B2B order " ++ vars.dolibarrOrderId
+}
+]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+
+                <http:request config-ref="Dolibarr_HTTP_Request_config"
+                              method="POST"
+                              path="/api/index.php/stockmovements"
+                              doc:name="Create Stock Movement">
+                    <http:headers><![CDATA[#[{
+                        "DOLAPIKEY": "${dolibarr.api.key}",
+                        "Content-Type": "application/json",
+                        "Accept": "application/json"
+                    }]]]></http:headers>
+                </http:request>
+
+                <ee:transform doc:name="Reservation Confirmation">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    status: "CONFIRMED",
+    reservationId: "ERP-RES-" ++ vars.dolibarrOrderId,
+    buyerCode: vars.buyerCode,
+    sku: vars.sku,
+    reservedQuantity: vars.requestedQuantity,
+    erpOrderId: vars.dolibarrOrderId,
+    warehouse: "Geneva",
+    estimatedDeliveryDays: 2,
+    message: "ERP order created and stock movement completed."
+}
+]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+
+            </otherwise>
+        </choice>
+    </flow>
+
+</mule>

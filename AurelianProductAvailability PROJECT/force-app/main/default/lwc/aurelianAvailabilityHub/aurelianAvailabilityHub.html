@@ -1,0 +1,269 @@
+<template>
+
+    <section class="hub-container">
+
+        <template lwc:if={isLoading}>
+            <lightning-spinner
+                alternative-text="Chargement des disponibilités"
+                size="medium"
+            >
+            </lightning-spinner>
+        </template>
+
+        <template lwc:elseif={errorMessage}>
+            <div class="error-panel">
+                {errorMessage}
+            </div>
+        </template>
+
+        <template lwc:elseif={availability}>
+
+            <header class="hub-header">
+
+                <div>
+                    <p class="brand-label">
+                        Aurelian Genève
+                    </p>
+
+                    <h1 class="hub-title">
+                        Aurelian Private Dealer Portal
+                    </h1>
+
+                    <p class="buyer-information">
+                        <template lwc:if={availability.lastSyncDate}>
+                    </template>
+
+                        {availability.buyerName}
+                        ·
+                        {availability.buyerCode}
+                        ·
+                        {availability.currencyCode}
+                    </p>
+                                        <template lwc:if={availability.lastSyncDate}>
+                        <p class="sync-information">
+                            Dernière synchronisation ERP :
+                            {availability.lastSyncDate}
+                        </p>
+                    </template>
+                </div>
+
+                <lightning-button
+                    label="Actualiser"
+                    icon-name="utility:refresh"
+                    onclick={handleRefresh}
+                >
+                </lightning-button>
+
+            </header>
+
+            <div class="inventory-summary">
+
+    <div class="summary-card">
+        <span class="summary-value">
+            {totalProducts}
+        </span>
+
+        <span class="summary-label">
+            Références
+        </span>
+    </div>
+
+    <div class="summary-card">
+        <span class="summary-value">
+            {totalAvailableQuantity}
+        </span>
+
+        <span class="summary-label">
+            Unités disponibles
+        </span>
+    </div>
+
+    <div class="summary-card">
+        <span class="summary-value">
+            {lowStockCount}
+        </span>
+
+        <span class="summary-label">
+            Stocks faibles
+        </span>
+    </div>
+
+    <div class="summary-card">
+        <span class="summary-value">
+            {outOfStockCount}
+        </span>
+
+        <span class="summary-label">
+            Ruptures
+        </span>
+    </div>
+
+</div>
+
+
+
+            <div class="product-grid">
+
+                <template
+                    for:each={products}
+                    for:item="product"
+                >
+                    <article
+                        key={product.sku}
+                        class="product-card"
+                    >
+
+                                        <template lwc:if={product.hasImage}>
+                        <div class="product-image-wrapper">
+                            <img
+                                src={product.imageUrl}
+                                alt={product.imageAlt}
+                                class="product-image"
+                            />
+                        </div>
+                    </template>
+
+                        <div class="product-header">
+
+                            <div>
+                                <h2 class="product-name">
+                                    {product.productName}
+                                </h2>
+
+                                <p class="product-sku">
+                                    SKU · {product.sku}
+                                </p>
+
+                                <template lwc:if={product.description}>
+                                <p class="product-description">
+                                    {product.description}
+                                </p>
+                            </template>
+                                </div>
+                            <span class={product.statusClass}>
+                                {product.statusLabel}
+                            </span>
+
+                        </div>
+
+                        <div class="metrics">
+
+                            <div class="metric">
+                                <span class="metric-label">
+                                    Disponible
+                                </span>
+
+                                <span class="metric-value">
+                                    {product.availableQuantity}
+                                </span>
+                            </div>
+
+                            <div class="metric">
+                                <span class="metric-label">
+                                    Maximum
+                                </span>
+
+                                <span class="metric-value">
+                                    {product.maximumOrderQuantity}
+                                </span>
+                            </div>
+
+                            <div class="metric">
+                                <span class="metric-label">
+                                    Prix
+                                </span>
+
+                                <span class="metric-value">
+                                    <lightning-formatted-number
+                                        value={product.unitPrice}
+                                        format-style="currency"
+                                        currency-code={availability.currencyCode}
+                                        currency-display-as="code"
+                                    >
+                                    </lightning-formatted-number>
+                                </span>
+                            </div>
+
+                        </div>
+
+                       <div class="product-details">
+
+<div class="cart-panel">
+
+    <lightning-input
+        type="number"
+        label="Quantité"
+        value={product.requestedQuantity}
+        min="1"
+        max={product.maximumOrderQuantity}
+        data-sku={product.sku}
+        onchange={handleQuantityChange}
+        disabled={product.isAddingToCart}
+    >
+    </lightning-input>
+
+    <lightning-button
+        label={product.cartButtonLabel}
+        icon-name="utility:cart"
+        variant="brand"
+        data-sku={product.sku}
+        onclick={handleAddToCart}
+        disabled={product.isCartDisabled}
+    >
+    </lightning-button>
+
+    <template lwc:if={product.isAddingToCart}>
+        <div class="cart-loading">
+            <lightning-spinner
+                alternative-text="Ajout au panier"
+                size="small"
+            >
+            </lightning-spinner>
+
+            <span>Ajout au panier en cours…</span>
+        </div>
+    </template>
+
+    <template lwc:if={product.cartMessage}>
+        <div class={product.cartMessageClass}>
+            {product.cartMessage}
+        </div>
+    </template>
+
+</div>
+
+    <p>
+        <strong>Entrepôt :</strong>
+        <span class="detail-value">
+            {product.warehouse}
+        </span>
+    </p>
+
+    <p>
+        <strong>Livraison estimée :</strong>
+        <span class="detail-value">
+            {product.estimatedDeliveryDays} jours
+        </span>
+    </p>
+
+    <template lwc:if={product.hasRestockDate}>
+        <p>
+            <strong>Réapprovisionnement :</strong>
+            <span class="detail-value">
+                {product.formattedRestockDate}
+            </span>
+        </p>
+    </template>
+
+</div>
+
+                    </article>
+                </template>
+
+            </div>
+
+        </template>
+
+    </section>
+
+</template>
